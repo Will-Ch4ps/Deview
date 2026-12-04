@@ -1,9 +1,9 @@
 import { useRef } from 'react'
 import GuestView from './GuestView'
-import { HEADER_H, clampScale } from './devices'
+import { HEADER_H, clampScale, touchOn } from './devices'
 import { IconPopout, IconReload, IconSliders } from './Icons'
 
-function startInteraction(e, onMove) {
+export function startInteraction(e, onMove) {
   e.preventDefault()
   e.stopPropagation()
   document.body.classList.add('dv-interacting')
@@ -29,18 +29,12 @@ export function ZoomBadge({ zoom = 1, onReset }) {
   )
 }
 
-export default function DeviceFrame({ device, zoom, initialUrl, pageColor, hidden, focused, menuOpen, onChange, onFocus, onMenu, onPopout }) {
+export default function DeviceFrame({ device, zoom, initialUrl, pageColor, hidden, focused, selected, onHeaderDown, menuOpen, onChange, onFocus, onMenu, onPopout }) {
   const menuBtn = useRef(null)
   const displayW = device.w * device.scale
   const displayH = device.h * device.scale
   const popped = !!device.popped
 
-  const dragMove = (e) => {
-    if (e.button !== 0) return
-    onFocus(device.id)
-    const { x, y } = device
-    startInteraction(e, (dx, dy) => onChange(device.id, { x: Math.round(x + dx / zoom), y: Math.round(y + dy / zoom) }))
-  }
 
   // Edges change the viewport size; Shift on the corner changes the display scale instead.
   const dragResize = (axis) => (e) => {
@@ -65,7 +59,7 @@ export default function DeviceFrame({ device, zoom, initialUrl, pageColor, hidde
 
   return (
     <div
-      className={`dv-device${focused ? ' is-focused' : ''}${popped ? ' is-popped' : ''}${hidden ? ' is-hidden' : ''}`}
+      className={`dv-device${focused ? ' is-focused' : ''}${popped ? ' is-popped' : ''}${hidden ? ' is-hidden' : ''}${selected ? ' is-selected' : ''}`}
       aria-hidden={hidden || undefined}
       style={{ transform: `translate(${device.x}px, ${device.y}px)`, width: displayW, height: displayH }}
       onPointerDownCapture={() => onFocus(device.id)}
@@ -74,7 +68,7 @@ export default function DeviceFrame({ device, zoom, initialUrl, pageColor, hidde
       <div
         className={`dv-device-header${pageColor ? ' has-page' : ''}`}
         style={{ top: -HEADER_H / zoom, width: displayW * zoom, height: HEADER_H, transform: `scale(${1 / zoom})`, '--page': pageColor || undefined }}
-        onPointerDown={dragMove}
+        onPointerDown={(e) => onHeaderDown(device.id, e)}
         onDoubleClick={openMenu}
       >
         <span className="dv-device-name" title={device.name}>{device.name}</span>
@@ -113,6 +107,7 @@ export default function DeviceFrame({ device, zoom, initialUrl, pageColor, hidde
             height={device.h}
             scale={device.scale}
             pageZoom={device.pageZoom || 1}
+            touch={touchOn(device)}
           />
         )}
         {!popped && (

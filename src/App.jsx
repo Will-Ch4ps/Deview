@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import DeviceFrame from './DeviceFrame'
+import DeviceFrame, { startInteraction } from './DeviceFrame'
+import SelectionBar from './SelectionBar'
 import DeviceMenu, { PresetOptions, presetFromValue } from './DeviceMenu'
 import DedupePanel from './DedupePanel'
 import { HEADER_H, PAGE_COLORS, PRESETS, pageLabel, stepZoom, defaultDevices, loadCustomPresets, makeDevice, newId, normalizeUrl, saveCustomPresets } from './devices'
@@ -39,6 +40,10 @@ export default function App() {
   const [pagesOpen, setPagesOpen] = useState(false)
   const [newPageOpen, setNewPageOpen] = useState(false)
   const [syncNav, setSyncNav] = useState(() => saved?.syncNav ?? true)
+  const [mirror, setMirror] = useState(() => saved?.mirror ?? true)
+  const [selected, setSelected] = useState(() => new Set()) // Ctrl+click on headers
+  const selectedRef = useRef(selected)
+  selectedRef.current = selected
   const [focusedId, setFocusedId] = useState(null)
   const [menu, setMenu] = useState(null) // { id, anchor }
   const [dedupe, setDedupe] = useState(null)
@@ -57,10 +62,10 @@ export default function App() {
   // Persist layout.
   useEffect(() => {
     const t = setTimeout(() => {
-      try { localStorage.setItem(STORE_KEY, JSON.stringify({ devices, view, pages, syncNav, viewPage })) } catch {}
+      try { localStorage.setItem(STORE_KEY, JSON.stringify({ devices, view, pages, syncNav, viewPage, mirror })) } catch {}
     }, 300)
     return () => clearTimeout(t)
-  }, [devices, view, pages, syncNav, viewPage])
+  }, [devices, view, pages, syncNav, viewPage, mirror])
 
   // Tell the hub which page each device belongs to (declared before the wiring effect so the
   // hub knows every page URL before pop-outs reopen).
@@ -90,6 +95,11 @@ export default function App() {
 
   useEffect(() => { saveCustomPresets(customPresets) }, [customPresets])
   useEffect(() => { api.hub.setSync(syncNav) }, [syncNav])
+  useEffect(() => { api.hub.setMirror(mirror) }, [mirror])
+  // Drop ids of screens that no longer exist from the selection.
+  useEffect(() => {
+    if (![...selected].every((id) => devices.some((d) => d.id === id))) setSelected((s) => new Set([...s].filter((id) => devices.some((d) => d.id === id))))
+  }, [devices, selected])
 
   const updateDevice = useCallback((id, patch) => {
     setDevices((ds) => ds.map((d) => (d.id === id ? { ...d, ...patch } : d)))
@@ -149,40 +159,79 @@ export default function App() {
     setView((v) => ({ ...v, x: 48 - dev.x * v.zoom, y: 48 + HEADER_H - dev.y * v.zoom }))
   }
 
-  // Move a device to another page ('new' = split it into its own page, keeping its current URL).
-  const moveToPage = useCallback((id, group) => {
+  // Move screens to another page. 'new' = a new page with the first screen's URL (a single
+  // screen keeps its page as is; several screens from different pages then all show that URL).
+  const moveToPage = useCallback((ids, group) => {
+    ids = Array.isArray(ids) ? ids : [ids]
+    const moving = devicesRef.current.filter((d) => ids.includes(d.id))
+    if (!moving.length) return
+    let target = group
     if (group === 'new') {
-      const d = devicesRef.current.find((x) => x.id === id)
-      const from = pages.find((p) => p.id === (d?.group || 'main'))
-      const pid = `p${newId()}`
-      setPages((ps) => [...ps, { id: pid, url: from?.url || '', color: PAGE_COLORS[ps.length % PAGE_COLORS.length] }])
-      updateDevice(id, { group: pid })
-      setActivePage(pid)
-      if (viewPage !== 'all') setViewPage(pid)
-      return
+      const from = pages.find((p) => p.id === (moving[0].group || 'main'))
+      target = `p${newId()}`
+      const url = from?.url || ''
+      setPages((ps) => [...ps, { id: target, url, color: PAGE_COLORS[ps.length % PAGE_COLORS.length] }])
+      const others = moving.filter((d) => (d.group || 'main') !== from?.id).map((d) => d.id)
+      // after the hub learns the new page (set-pages effect), load its URL where it differs
+      if (others.length) setTimeout(() => others.forEach((id) => api.hub.moveDevice(id, target)), 50)
     }
-    updateDevice(id, { group })
-    api.hub.moveDevice(id, group)
-    setActivePage(group)
-    if (viewPage !== 'all') setViewPage(group)
-  }, [pages, updateDevice, viewPage])
+    setDevices((ds) => ds.map((d) => (ids.includes(d.id) ? { ...d, group: target } : d)))
+    if (group !== 'new') ids.forEach((id) => api.hub.moveDevice(id, target))
+    setActivePage(target)
+    if (viewPage !== 'all') setViewPage(target)
+  }, [pages, viewPage])
 
   const closePage = (pid) => {
     for (const d of devicesRef.current) if ((d.group || 'main') === pid && d.popped) api.popout.close(d.id)
     setDevices((ds) => ds.filter((d) => (d.group || 'main') !== pid))
   }
 
-  const removeDevice = useCallback((id) => {
-    api.popout.close(id)
-    setDevices((ds) => ds.filter((d) => d.id !== id))
+  const removeDevice = useCallback((ids) => {
+    ids = Array.isArray(ids) ? ids : [ids]
+    ids.forEach((id) => api.popout.close(id))
+    setDevices((ds) => ds.filter((d) => !ids.includes(d.id)))
   }, [])
 
-  const duplicateDevice = useCallback((id) => {
-    setDevices((ds) => {
-      const d = ds.find((x) => x.id === id)
-      if (!d) return ds
-      return [...ds, { ...d, id: newId(), popped: false, popBounds: undefined, x: d.x + 40, y: d.y + 40 }]
+  const duplicateDevice = useCallback((ids) => {
+    ids = Array.isArray(ids) ? ids : [ids]
+    setDevices((ds) => [
+      ...ds,
+      ...ds.filter((d) => ids.includes(d.id)).map((d) => ({ ...d, id: newId(), popped: false, popBounds: undefined, x: d.x + 40, y: d.y + 40 })),
+    ])
+  }, [])
+
+  // Header pointer-down: Ctrl/Cmd+click toggles selection; dragging a selected screen moves the
+  // whole selection, otherwise just that screen.
+  const onHeaderDown = useCallback((id, e) => {
+    if (e.button !== 0) return
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault()
+      setSelected((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
+      return
+    }
+    const sel = selectedRef.current
+    const ids = sel.has(id) ? [...sel] : [id]
+    if (!sel.has(id) && sel.size) setSelected(new Set())
+    focusDevice(id)
+    const starts = new Map(devicesRef.current.filter((d) => ids.includes(d.id)).map((d) => [d.id, { x: d.x, y: d.y }]))
+    const zoom = viewRef.current.zoom
+    startInteraction(e, (dx, dy) => {
+      setDevices((ds) => ds.map((d) => {
+        const st = starts.get(d.id)
+        return st ? { ...d, x: Math.round(st.x + dx / zoom), y: Math.round(st.y + dy / zoom) } : d
+      }))
     })
+  }, [focusDevice])
+
+  // Line the selected screens up side by side (sorted left to right), top-aligned.
+  const arrangeRow = useCallback((ids) => {
+    const sel = devicesRef.current.filter((d) => ids.includes(d.id)).sort((a, b) => a.x - b.x)
+    if (!sel.length) return
+    const top = Math.min(...sel.map((d) => d.y))
+    let x = sel[0].x
+    const pos = new Map()
+    for (const d of sel) { pos.set(d.id, { x, y: top }); x += d.w * d.scale + 60 }
+    setDevices((ds) => ds.map((d) => (pos.has(d.id) ? { ...d, ...pos.get(d.id) } : d)))
   }, [])
 
   const setPopped = useCallback((id, on) => {
@@ -298,6 +347,18 @@ export default function App() {
   // Keyboard shortcuts (when focus is on the app, not inside a page).
   useEffect(() => {
     const onKey = (e) => {
+      const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')
+      if (!typing) {
+        const sel = selectedRef.current
+        if ((e.key === 'Delete' || e.key === 'Backspace') && sel.size) { e.preventDefault(); removeDevice([...sel]); setSelected(new Set()); return }
+        if (e.key === 'Escape' && sel.size) { setSelected(new Set()); return }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+          e.preventDefault()
+          const vp = viewPageRef.current
+          setSelected(new Set(devicesRef.current.filter((d) => vp === 'all' || (d.group || 'main') === vp).map((d) => d.id)))
+          return
+        }
+      }
       if (!(e.ctrlKey || e.metaKey)) return
       const el = canvasRef.current
       const cx = el.clientWidth / 2
@@ -310,7 +371,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [fitAll])
+  }, [fitAll, removeDevice])
 
   const closeMenu = useCallback(() => setMenu(null), [])
   const openMenu = useCallback((id, anchor) => setMenu((m) => (m?.id === id ? null : { id, anchor })), [])
@@ -357,9 +418,13 @@ export default function App() {
             spellCheck={false}
           />
         </form>
-        <label className="dv-toggle" title="Quando você navega numa tela, as outras seguem">
+        <label className="dv-toggle" title="Quando a URL de uma tela muda, as outras telas da mesma página vão para ela">
           <input type="checkbox" checked={syncNav} onChange={(e) => setSyncNav(e.target.checked)} />
-          Sincronizar navegação
+          Sincronizar URL
+        </label>
+        <label className="dv-toggle" title="Cliques, rolagem e digitação numa tela são repetidos nas outras telas da mesma página (abas, menus e modais que não mudam a URL). POSTs idênticos viram um só no dedupe.">
+          <input type="checkbox" checked={mirror} onChange={(e) => setMirror(e.target.checked)} />
+          Espelhar interações
         </label>
         <div className="dv-add">
           <button title="Abrir outra URL em telas separadas" onClick={() => { setNewPageOpen((o) => !o); setAddOpen(false) }}>+ Página</button>
@@ -419,6 +484,8 @@ export default function App() {
                 hidden={!isVisible(d)}
                 pageColor={pages.length > 1 ? (pages.find((p) => p.id === (d.group || 'main')) || pages[0]).color : null}
                 focused={focusedId === d.id}
+                selected={selected.has(d.id)}
+                onHeaderDown={onHeaderDown}
                 menuOpen={menu?.id === d.id}
                 onChange={updateDevice}
                 onFocus={focusDevice}
@@ -427,9 +494,23 @@ export default function App() {
               />
             ))}
           </div>
+          {selected.size > 0 && (
+            <SelectionBar
+              ids={[...selected]}
+              devices={devices}
+              pages={pages}
+              onChange={updateDevice}
+              onRemove={(ids) => { removeDevice(ids); setSelected(new Set()) }}
+              onDuplicate={duplicateDevice}
+              onMovePage={moveToPage}
+              onArrange={arrangeRow}
+              onPopout={(ids) => ids.forEach((id) => setPopped(id, true))}
+              onClear={() => setSelected(new Set())}
+            />
+          )}
           {!devices.length && <div className="dv-empty">Nenhuma tela. Clique em “+ Tela”.</div>}
           <div className="dv-hint">
-            Arraste o fundo para mover · Ctrl+scroll no fundo: zoom do canvas · Ctrl+scroll numa tela: zoom da página · Shift+arrastar o canto: tamanho da tela · Duplo clique no cabeçalho: ajustes
+            Arraste o fundo para mover · Ctrl+scroll no fundo: zoom do canvas · Ctrl+scroll numa tela: zoom da página · Shift+arrastar o canto: tamanho da tela · Duplo clique no cabeçalho: ajustes · Ctrl+clique no cabeçalho: selecionar várias (Delete exclui)
           </div>
         </div>
         {panelOpen && <DedupePanel state={dedupe} onClose={() => setPanelOpen(false)} />}

@@ -6,6 +6,10 @@ export const UA = {
   desktop: '',
 }
 
+// Touch emulation (mouse drag scrolls like a finger) is on by default for phones and tablets.
+const TOUCH_UAS = new Set(['ios', 'ipad', 'android', 'androidTablet'])
+export const touchOn = (d) => (typeof d.touch === 'boolean' ? d.touch : TOUCH_UAS.has(d.ua))
+
 export const UA_LABEL = {
   ios: 'iPhone (Safari iOS)',
   ipad: 'iPad (Safari iPadOS)',

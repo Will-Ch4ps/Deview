@@ -31,8 +31,12 @@ export default function DedupePanel({ state, onClose }) {
         <input type="checkbox" checked={settings.enabled} onChange={(e) => api.set({ enabled: e.target.checked })} />
         Ativado
       </label>
+      <label className="dv-toggle" title="Mesmo método, URL, cabeçalhos e corpo chegando juntos de várias telas: vai um só ao servidor e todas recebem a resposta. Evita ações repetidas com 'Espelhar interações' e junta leituras feitas por POST (ex.: RPC do Supabase).">
+        <input type="checkbox" checked={settings.mutations} onChange={(e) => api.set({ mutations: e.target.checked })} />
+        Juntar POST/PUT/PATCH/DELETE idênticos
+      </label>
       <label className="dv-field">
-        Reaproveitar GET idêntico por
+        Reaproveitar requisição idêntica por
         <input
           type="number"
           min="0"
@@ -45,7 +49,7 @@ export default function DedupePanel({ state, onClose }) {
       </label>
       <p className="dv-note">
         Requisições GET iguais feitas ao mesmo tempo pelas telas viram uma só. Depois que a resposta chega, ela
-        ainda é reaproveitada pelo tempo acima. POST/PUT/DELETE, streams e Range sempre vão direto para o servidor.
+        ainda é reaproveitada pelo tempo acima. Streams, Range e vídeo sempre vão direto; POST/PUT/PATCH/DELETE só são juntados se a opção acima estiver ligada.
       </p>
 
       <div className="dv-stats">

@@ -19,11 +19,18 @@ const IGNORED_KEY_HEADERS = new Set([
   'upgrade-insecure-requests',
 ])
 
+const { createHash } = require('node:crypto')
+
 const MAX_SHARED_BYTES = 25 * 1024 * 1024
+const MAX_MUTATION_BODY = 5 * 1024 * 1024
+const MUTATIONS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 const NULL_BODY_STATUS = new Set([101, 103, 204, 205, 304])
 
 function createDedupe(ses, onStats) {
-  const settings = { enabled: true, ttlMs: 1500 }
+  // mutations: identical POST/PUT/PATCH/DELETE (same URL, headers and body) arriving together from
+// several devices become one request. That is what mirrored clicks produce, and also how apps
+// that read through POST (e.g. Supabase RPC) load on every device at once.
+  const settings = { enabled: true, ttlMs: 1500, mutations: true }
   const stats = { total: 0, upstream: 0, saved: 0, passthrough: 0 }
   const log = [] // most recent first
   const inflight = new Map() // key -> Promise<{ entry } | { passthrough: Response }>
@@ -86,8 +93,8 @@ function createDedupe(ses, onStats) {
     return new Response(body, { status: entry.status, statusText: entry.statusText, headers })
   }
 
-  async function lead(req) {
-    const res = await upstream(req)
+  async function lead(fetchFn) {
+    const res = await fetchFn()
     if (!isShareableResponse(res) || res.status < 200 || res.status > 599) return { passthrough: res }
     const body = await res.arrayBuffer()
     // Body is already decoded by net.fetch, so encoding/length headers would be wrong.
@@ -98,15 +105,9 @@ function createDedupe(ses, onStats) {
     return { entry: { status: res.status, statusText: res.statusText, headers, body } }
   }
 
-  async function handle(req) {
-    if (!isShareableRequest(req)) {
-      record('pass', req)
-      return upstream(req)
-    }
-
-    const key = keyFor(req)
+  // In-flight sharing + short reuse, shared by GETs and mutations.
+  async function share(key, req, fetchFn) {
     const now = Date.now()
-
     const cached = cache.get(key)
     if (cached) {
       if (cached.expires > now) {
@@ -115,7 +116,6 @@ function createDedupe(ses, onStats) {
       }
       cache.delete(key)
     }
-
     const pending = inflight.get(key)
     if (pending) {
       try {
@@ -124,15 +124,12 @@ function createDedupe(ses, onStats) {
           record('shared', req)
           return build(r.entry)
         }
-      } catch {
-        // leader failed — fall through and try on our own
-      }
+      } catch {}
       record('pass', req)
-      return upstream(req)
+      return fetchFn()
     }
-
     record('upstream', req)
-    const p = lead(req)
+    const p = lead(fetchFn)
     inflight.set(key, p)
     try {
       const r = await p
@@ -144,6 +141,36 @@ function createDedupe(ses, onStats) {
     } finally {
       inflight.delete(key)
     }
+  }
+
+  async function handleMutation(req) {
+    const body = req.body ? new Uint8Array(await req.arrayBuffer()) : null
+    // The original body stream is consumed, so forward a copy of the request.
+    const fwd = new Request(req.url, {
+      method: req.method,
+      headers: req.headers,
+      body,
+      redirect: req.redirect,
+      credentials: req.credentials,
+      referrer: req.referrer,
+    })
+    const send = () => upstream(fwd.clone())
+    if (body && body.byteLength > MAX_MUTATION_BODY) {
+      record('pass', req)
+      return send()
+    }
+    const digest = createHash('sha1').update(body || new Uint8Array()).digest('hex')
+    return share(`${req.method}|${digest}|${keyFor(req)}`, req, send)
+  }
+
+  async function handle(req) {
+    if (settings.enabled && settings.mutations && MUTATIONS.has(req.method)) return handleMutation(req)
+    if (!isShareableRequest(req)) {
+      record('pass', req)
+      return upstream(req)
+    }
+
+    return share(`GET|${keyFor(req)}`, req, () => upstream(req))
   }
 
   // Drop expired cache entries periodically so memory doesn't grow.
@@ -159,6 +186,7 @@ function createDedupe(ses, onStats) {
     getState,
     setSettings(next) {
       if (typeof next.enabled === 'boolean') settings.enabled = next.enabled
+      if (typeof next.mutations === 'boolean') settings.mutations = next.mutations
       if (Number.isFinite(next.ttlMs)) settings.ttlMs = Math.max(0, Math.min(60_000, next.ttlMs))
       if (!settings.enabled) cache.clear()
       onStats(getState())

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import GuestView from './GuestView'
 import DeviceMenu from './DeviceMenu'
 import { ZoomBadge } from './DeviceFrame'
-import { loadCustomPresets, saveCustomPresets, stepZoom } from './devices'
+import { loadCustomPresets, saveCustomPresets, stepZoom, touchOn } from './devices'
 import { IconBack, IconPin, IconReload, IconRotate, IconSliders } from './Icons'
 
 const api = window.deview
@@ -99,7 +99,7 @@ export default function Popout({ id }) {
       </div>
       <div className="dv-popout-stage" style={{ top: barH }}>
         <div className="dv-device-body" style={{ width: dispW, height: dispH }}>
-          <GuestView deviceId={id} ua={device.ua} initialUrl={url} width={device.w} height={device.h} scale={fit} pageZoom={device.pageZoom || 1} />
+          <GuestView deviceId={id} ua={device.ua} initialUrl={url} width={device.w} height={device.h} scale={fit} pageZoom={device.pageZoom || 1} touch={touchOn(device)} />
         </div>
       </div>
       {menu && (

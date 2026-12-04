@@ -314,3 +314,27 @@ input:focus, select:focus { border-color: var(--accent); }
 .dv-page-row.is-shown { outline: 1px solid #3a4a74; }
 .dv-page-row .dv-confirm { background: var(--danger); border-color: var(--danger); color: #fff; padding: 2px 8px; font-size: 12px; white-space: nowrap; }
 .dv-page-all i { background: conic-gradient(#5b8cff 0 33%, #3fb97a 0 66%, #e0a84a 0) !important; }
+
+/* ---------- selection ---------- */
+.dv-device.is-selected .dv-device-body { outline: 3px solid var(--accent); outline-offset: 2px; }
+.dv-device.is-selected .dv-device-header { background: #1e2a45; border-color: var(--accent); }
+.dv-selbar {
+  position: absolute;
+  left: 50%;
+  bottom: 34px;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 6px 14px;
+  background: var(--panel);
+  border: 1px solid #3a4a74;
+  border-radius: 12px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+  white-space: nowrap;
+}
+.dv-selbar-count { font-weight: 600; color: var(--accent); margin-right: 4px; }
+.dv-selbar select { padding: 4px 6px; }
+.dv-pop-check input { margin: 0; }
+.dv-pop-check em { color: var(--muted); font-size: 11px; font-style: normal; }

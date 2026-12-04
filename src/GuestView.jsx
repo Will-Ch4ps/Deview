@@ -9,7 +9,9 @@ const PARTITION = 'persist:deview'
 // Page zoom works like the browser's Ctrl+/Ctrl−, but per device: at 125% the page gets a
 // viewport 1.25× smaller (so innerWidth and media queries react exactly as in Chrome) and is
 // drawn 1.25× bigger. Chromium's own zoom can't be used: it is shared by every device on the same host.
-export default function GuestView({ deviceId, ua, initialUrl, width, height, scale, pageZoom = 1 }) {
+export default function GuestView({ deviceId, ua, initialUrl, width, height, scale, pageZoom = 1, touch = false }) {
+  const touchRef = useRef(touch)
+  touchRef.current = touch
   const hostRef = useRef(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
@@ -29,6 +31,8 @@ export default function GuestView({ deviceId, ua, initialUrl, width, height, sca
       if (id !== wcId) {
         wcId = id
         window.deview.device.register(deviceId, id)
+        // touch emulation lives on the page's webContents: (re)apply it for this one
+        if (touchRef.current) window.deview.device.exec(deviceId, 'setTouch', true)
       }
     }
     const onStart = () => { setLoading(true); setError(null) }
@@ -48,6 +52,14 @@ export default function GuestView({ deviceId, ua, initialUrl, width, height, sca
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // Touch toggled from the menu.
+  const firstTouch = useRef(touch)
+  useEffect(() => {
+    if (firstTouch.current === touch) return
+    firstTouch.current = touch
+    window.deview.device.exec(deviceId, 'setTouch', touch)
+  }, [touch, deviceId])
 
   // User-agent changed from the menu: apply it to the live page.
   const firstUa = useRef(ua)

@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld('deview', {
   hub: {
     setPages: (urls, deviceGroup) => ipcRenderer.send('hub:set-pages', { urls, deviceGroup }),
     setSync: (on) => ipcRenderer.send('hub:set-sync', on),
+    setMirror: (on) => ipcRenderer.send('hub:set-mirror', on),
     navigate: (group, url) => ipcRenderer.send('hub:navigate', { group, url }),
     moveDevice: (id, group) => ipcRenderer.send('hub:move-device', { id, group }),
     onUrl: (cb) => listen('hub:url', cb), // ({ group, url })

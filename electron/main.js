@@ -1,6 +1,9 @@
 const { app, BrowserWindow, Menu, ipcMain, session, webContents, clipboard } = require('electron')
 const path = require('node:path')
 const { createDedupe } = require('./dedupe')
+const { GUEST_SCRIPT, MARK } = require('./mirror-guest')
+
+const MIRROR_WORLD = 1999 // isolated JS world for the mirroring script
 
 const PARTITION = 'persist:deview'
 const POPOUT_BAR_H = 34
@@ -22,6 +25,8 @@ let quitting = false
 // ---------------------------------------------------------------------------
 const hub = {
   sync: true,
+  mirror: true, // replay clicks / scroll / typing on the other devices of the same page
+  touch: new Map(), // deviceId -> touch emulation on/off
   urls: new Map(), // pageId -> current URL of that page
   deviceGroup: new Map(), // deviceId -> pageId
   devices: new Map(), // deviceId -> webContentsId
@@ -68,10 +73,46 @@ function onDeviceNavigated(wc, url) {
   hub.urls.set(group, url)
   sendMain('hub:url', { group, url })
   if (!hub.sync) return
-  for (const otherId of devicesIn(group)) {
+  const follow = () => {
+    for (const otherId of devicesIn(group)) {
+      if (otherId === id) continue
+      const other = deviceWc(otherId)
+      if (other && !sameUrl(other.getURL(), url) && !other.isLoading()) loadInto(otherId, url)
+    }
+  }
+  // With mirroring on, the click that caused this navigation is also replayed on the other
+  // devices; give it a moment so single-page apps route in place instead of fully reloading.
+  if (hub.mirror) setTimeout(follow, 600)
+  else follow()
+}
+
+// ---- touch emulation (mouse drag = finger swipe), via the Chrome DevTools protocol ----
+async function applyTouch(wc, on) {
+  try {
+    if (!wc.debugger.isAttached()) wc.debugger.attach('1.3')
+    await wc.debugger.sendCommand('Emulation.setTouchEmulationEnabled', on ? { enabled: true, maxTouchPoints: 5 } : { enabled: false })
+    await wc.debugger.sendCommand('Emulation.setEmitTouchEventsForMouse', { enabled: !!on, configuration: 'mobile' })
+  } catch (err) {
+    console.log('[deview] touch emulation failed:', err.message)
+  }
+}
+
+// ---- interaction mirroring ----
+function injectMirror(wc) {
+  wc.executeJavaScriptInIsolatedWorld(MIRROR_WORLD, [{ code: GUEST_SCRIPT }]).catch(() => {})
+}
+
+function onMirrorMessage(wc, raw) {
+  if (!hub.mirror) return
+  const id = hub.wcToDevice.get(wc.id)
+  if (!id) return
+  let msg
+  try { msg = JSON.parse(raw.slice(MARK.length)) } catch { return }
+  const code = `window.__deviewApply && window.__deviewApply(${JSON.stringify(msg)})`
+  for (const otherId of devicesIn(groupOf(id))) {
     if (otherId === id) continue
     const other = deviceWc(otherId)
-    if (other && !sameUrl(other.getURL(), url)) loadInto(otherId, url)
+    if (other) other.executeJavaScriptInIsolatedWorld(MIRROR_WORLD, [{ code }]).catch(() => {})
   }
 }
 
@@ -83,7 +124,16 @@ function attachDevice(id, wcId) {
   hub.wcToDevice.set(wcId, id)
   if (prev) return // listeners already attached
 
-  wc.on('did-navigate', (_e, url) => onDeviceNavigated(wc, url))
+  wc.on('did-navigate', (_e, url) => {
+    onDeviceNavigated(wc, url)
+    const devId = hub.wcToDevice.get(wc.id)
+    if (devId && hub.touch.get(devId)) applyTouch(wc, true)
+  })
+  wc.on('dom-ready', () => injectMirror(wc))
+  wc.on('console-message', (e, _level, message) => {
+    const text = (e && e.message) || message
+    if (typeof text === 'string' && text.startsWith(MARK)) onMirrorMessage(wc, text)
+  })
   wc.on('did-navigate-in-page', (_e, url, isMainFrame) => { if (isMainFrame) onDeviceNavigated(wc, url) })
   wc.on('did-stop-loading', () => {
     const devId = hub.wcToDevice.get(wc.id)
@@ -110,6 +160,8 @@ function attachDevice(id, wcId) {
       for (const id of devicesIn(devId && groupOf(devId))) execOn(id, hard ? 'hardReload' : 'reload')
     }
   })
+  // The page that triggered registration is already loaded: inject now, later loads via dom-ready.
+  injectMirror(wc)
   wc.once('destroyed', () => {
     const devId = hub.wcToDevice.get(wcId)
     hub.wcToDevice.delete(wcId)
@@ -127,6 +179,7 @@ async function execOn(id, action, arg) {
     case 'forward': if (wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward(); break
     case 'devtools': wc.openDevTools({ mode: 'detach' }); break
     case 'setUA': wc.setUserAgent(arg || wc.session.getUserAgent()); wc.reload(); break
+    case 'setTouch': hub.touch.set(id, !!arg); await applyTouch(wc, !!arg); break
     case 'capture': {
       const img = await wc.capturePage()
       clipboard.writeImage(img)
@@ -181,6 +234,14 @@ function createWindow() {
   // Debug aid: DEVIEW_CAPTURE=out.png saves a screenshot of the window after it settles.
   if (process.env.DEVIEW_CAPTURE) {
     win.webContents.once('did-finish-load', () => {
+      // DEVIEW_MAIN_TEST=<file.js> runs a test module in the main process with the device hub.
+      if (process.env.DEVIEW_MAIN_TEST) {
+        setTimeout(() => {
+          require(process.env.DEVIEW_MAIN_TEST)({ hub, deviceWc, devicesIn, win })
+            .then((r) => console.log('[deview] test ->', JSON.stringify(r)))
+            .catch((e) => console.log('[deview] test error', e))
+        }, 3000)
+      }
       // DEVIEW_EVAL=<js> runs a script in the main window first (e.g. to click buttons).
       if (process.env.DEVIEW_EVAL) setTimeout(() => win.webContents.executeJavaScript(process.env.DEVIEW_EVAL).then((r) => r !== undefined && console.log('[deview] eval ->', JSON.stringify(r))).catch((e) => console.log('[deview] eval error', e)), 3000)
       setTimeout(async () => {
@@ -274,6 +335,7 @@ app.whenReady().then(() => {
     hub.deviceGroup = new Map(Object.entries(deviceGroup))
   })
   ipcMain.on('hub:set-sync', (_e, on) => { hub.sync = !!on })
+  ipcMain.on('hub:set-mirror', (_e, on) => { hub.mirror = !!on })
   ipcMain.on('hub:navigate', (_e, { group, url }) => {
     hub.urls.set(group, url)
     for (const id of devicesIn(group)) loadInto(id, url)

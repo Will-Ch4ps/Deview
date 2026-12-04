@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { PRESETS, SCALES, UA_LABEL, clampScale, pageLabel, stepZoom } from './devices'
+import { PRESETS, SCALES, UA_LABEL, clampScale, pageLabel, stepZoom, touchOn } from './devices'
 import { IconCamera, IconCode, IconPopout, IconReload, IconRotate } from './Icons'
 
 export function PresetOptions({ customPresets }) {
@@ -140,6 +140,12 @@ export default function DeviceMenu({ device, anchor, customPresets, inPopout, pa
         <select className="dv-grow" value={device.ua} onChange={(e) => set({ ua: e.target.value })}>
           {Object.entries(UA_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
         </select>
+      </label>
+
+      <label className="dv-pop-field dv-pop-check" title="Arrastar com o mouse rola a página como um dedo; a página recebe eventos de toque (touchstart…)">
+        <span>Toque</span>
+        <input type="checkbox" checked={touchOn(device)} onChange={(e) => set({ touch: e.target.checked })} />
+        <em>arrastar com o mouse = deslizar o dedo</em>
       </label>
 
       <div className="dv-pop-sep" />
