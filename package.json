@@ -1,0 +1,30 @@
+{
+  "name": "deview",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Responsive preview canvas with deduplicated requests",
+  "main": "electron/main.js",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Will-Ch4ps/Deview.git"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n vite,electron -c blue,green \"vite\" \"wait-on tcp:127.0.0.1:5199 && electron . --dev\"",
+    "build": "vite build",
+    "start": "vite build && electron ."
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^6.3.1",
+    "concurrently": "^10.1.0",
+    "electron": "^45.6.1",
+    "vite": "^8.4.1",
+    "wait-on": "^9.5.1"
+  }
+}
